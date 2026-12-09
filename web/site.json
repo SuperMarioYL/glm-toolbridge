@@ -40,8 +40,8 @@
         "zh": "多种调用模式"
       },
       "body": {
-        "en": "Sync, async and stream adapters share normalization.",
-        "zh": "同步、异步与流式适配共用归一化逻辑。"
+        "en": "Sync, async and stream adapters share normalization; streamed parallel-call envelopes are flattened with stable indices.",
+        "zh": "同步、异步与流式适配共用归一化逻辑；流式并行调用信封会展开并补上稳定索引。"
       }
     },
     {
@@ -135,8 +135,8 @@
           "zh": "处理过程"
         },
         "body": {
-          "en": "Request denormalization prepares tool definitions. Response normalization handles supported argument encoding, parallel-call and reasoning differences. Client wrappers apply the transformations to sync, async and streamed results, while explicit errors identify unsupported shapes.",
-          "zh": "请求转换准备工具定义；响应归一化处理已支持的参数编码、并行调用和推理字段差异。客户端包装器将转换应用于同步、异步和流式结果，未支持形状通过明确错误报告。"
+          "en": "Request denormalization prepares tool definitions. Response normalization handles supported argument encoding, parallel-call and reasoning differences. Client wrappers apply the transformations to sync, async and streamed results; streamed fragments, including calls framed under the parallel envelope, are flattened with stable indices, while explicit errors identify unsupported shapes.",
+          "zh": "请求转换准备工具定义；响应归一化处理已支持的参数编码、并行调用和推理字段差异。客户端包装器将转换应用于同步、异步和流式结果；流式片段（包括并行信封中的调用）会展开并补上稳定索引，未支持形状通过明确错误报告。"
         },
         "image": {
           "light": "/assets/presentation/process-light.svg",
@@ -157,8 +157,8 @@
           "zh": "glm-toolbridge 的工作方式"
         },
         "body": {
-          "en": "Request denormalization prepares tool definitions. Response normalization handles supported argument encoding, parallel-call and reasoning differences. Client wrappers apply the transformations to sync, async and streamed results, while explicit errors identify unsupported shapes.",
-          "zh": "请求转换准备工具定义；响应归一化处理已支持的参数编码、并行调用和推理字段差异。客户端包装器将转换应用于同步、异步和流式结果，未支持形状通过明确错误报告。"
+          "en": "Request denormalization prepares tool definitions. Response normalization handles supported argument encoding, parallel-call and reasoning differences. Client wrappers apply the transformations to sync, async and streamed results; streamed fragments, including calls framed under the parallel envelope, are flattened with stable indices, while explicit errors identify unsupported shapes.",
+          "zh": "请求转换准备工具定义；响应归一化处理已支持的参数编码、并行调用和推理字段差异。客户端包装器将转换应用于同步、异步和流式结果；流式片段（包括并行信封中的调用）会展开并补上稳定索引，未支持形状通过明确错误报告。"
         },
         "image": {
           "light": "/assets/presentation/architecture-light.svg",
