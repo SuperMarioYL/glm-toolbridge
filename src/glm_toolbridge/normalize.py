@@ -169,6 +169,21 @@ def _collect_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 # Streaming assembly (delta: streaming_assembly)                              #
 # --------------------------------------------------------------------------- #
 
+def _next_fragment_index(calls: list[Any]) -> int:
+    """The smallest index above every integer index already present in ``calls``.
+
+    Used to give GLM's ``parallel_tool_calls`` envelope entries a stable index:
+    Delta 2 documents those entries as bare call objects with no per-call
+    ``index``, while the flat OpenAI streaming contract keys fragments by one.
+    """
+    indices = [
+        call["index"]
+        for call in calls
+        if isinstance(call, dict) and isinstance(call.get("index"), int)
+    ]
+    return max(indices) + 1 if indices else 0
+
+
 def assemble_stream(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     """Reassemble a list of streamed GLM chunks into one non-streaming response.
 
@@ -200,10 +215,22 @@ def assemble_stream(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     head = copy.deepcopy(chunks[0])
 
     for chunk in chunks:
-        choices = chunk.get("choices") or []
-        for choice in choices:
+        raw_choices = chunk.get("choices")
+        if raw_choices is not None and not isinstance(raw_choices, list):
+            # A present-but-non-list choices value would otherwise be iterated
+            # as an empty sequence (or as mapping keys), silently reassembling
+            # a "clean" turn that drops the calls it carried. normalize() raises
+            # for the identical shape, so the stream path must be equally loud.
+            raise StreamAssemblyError(
+                "stream chunk choices is present but is not a list"
+            )
+        choices = raw_choices or []
+        for i, choice in enumerate(choices):
             if not isinstance(choice, dict):
-                continue
+                # Skipping a non-object choice drops whatever call it carried.
+                raise StreamAssemblyError(
+                    f"stream chunk choice at index {i} is not an object"
+                )
             cidx = choice.get("index", 0)
             if not isinstance(cidx, int):
                 cidx = 0
@@ -246,24 +273,45 @@ def assemble_stream(chunks: list[dict[str, Any]]) -> dict[str, Any]:
             # envelope (docs/PROTOCOL_DELTAS.md, Delta 2). Reading only
             # tool_calls would drop those calls silently; merge both framings,
             # flat array first, matching normalize_delta_chunk's order.
-            frags: list[Any] = []
+            fragments: list[tuple[Any, bool]] = []
             if isinstance(raw_frags, list):
-                frags.extend(raw_frags)
+                fragments.extend((frag, False) for frag in raw_frags)
             if isinstance(parallel, list):
-                frags.extend(parallel)
-            for frag in frags:
-                fidx = frag.get("index") if isinstance(frag, dict) else None
-                if fidx is None:
+                # Envelope entries are bare call objects with no per-call index
+                # (Delta 2); their array position is the call identity, so
+                # synthesize a stable index above every explicit one instead of
+                # rejecting the documented framing.
+                fragments.extend((frag, True) for frag in parallel)
+            next_fidx = _next_fragment_index([frag for frag, _ in fragments])
+            for frag, from_envelope in fragments:
+                if not isinstance(frag, dict):
                     raise StreamAssemblyError(
-                        "streamed tool-call fragment has no index"
+                        "streamed tool-call fragment is not an object"
                     )
+                fidx = frag.get("index")
+                if fidx is None:
+                    if not from_envelope:
+                        raise StreamAssemblyError(
+                            "streamed tool-call fragment has no index"
+                        )
+                    fidx = next_fidx
+                    next_fidx += 1
                 slot = st["calls_by_index"].setdefault(
                     fidx,
                     {"id": None, "type": "function", "function": {"name": None, "arguments": ""}},
                 )
                 if frag.get("id"):
                     slot["id"] = frag["id"]
-                fn = frag.get("function") or {}
+                fn = frag.get("function")
+                if fn is not None and not isinstance(fn, dict):
+                    # A present non-object function would leak a raw
+                    # AttributeError from fn.get(...) below, escaping the
+                    # ToolBridgeError hierarchy.
+                    raise StreamAssemblyError(
+                        f"streamed tool call at index {fidx} (choice {cidx}) "
+                        "has a non-object function"
+                    )
+                fn = fn or {}
                 if fn.get("name"):
                     slot["function"]["name"] = fn["name"]
                 if fn.get("arguments"):
@@ -348,7 +396,13 @@ def normalize_delta_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
     * GLM's ``reasoning_content`` is relocated out of the delta into a
       ``_glm_reasoning`` side channel (deltas keep their incremental ``content``);
     * any ``parallel_tool_calls`` envelope on a delta is flattened into
-      ``tool_calls`` so harnesses reading a flat array see the fragments.
+      ``tool_calls`` so harnesses reading a flat array see the fragments; an
+      envelope entry that carries no ``index`` (Delta 2's shape) is given a
+      stable position-ordered one, since the OpenAI flat shape keys by index;
+    * a present-but-non-list ``choices``/``delta.tool_calls`` envelope, a
+      non-object choice or a non-object fragment ``function`` raises
+      :class:`UnsupportedProtocolShape` instead of being passed through or
+      silently skipped.
 
     The input is never mutated; a deep copy is returned.
     """
@@ -357,16 +411,35 @@ def normalize_delta_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
 
     out = copy.deepcopy(chunk)
     choices = out.get("choices")
-    if not isinstance(choices, list):
+    if choices is None:
         return out
+    if not isinstance(choices, list):
+        # Returning a present-but-non-list choices value would hand the harness
+        # an unnormalized chunk without a sound; normalize() raises for the
+        # identical shape.
+        raise UnsupportedProtocolShape(
+            "stream chunk choices is present but is not a list", fragment=choices
+        )
 
-    for choice in choices:
+    for i, choice in enumerate(choices):
         if not isinstance(choice, dict):
-            continue
+            raise UnsupportedProtocolShape(
+                f"stream chunk choice at index {i} is not an object", fragment=choice
+            )
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
         reasoning = delta.pop("reasoning_content", None)
+
+        # A present-but-non-list flat envelope is malformed: the envelope merge
+        # below would otherwise rewrite it to its mapping keys and lose the
+        # call. _collect_calls raises for the identical shape on the
+        # non-streaming path.
+        raw_calls = delta.get("tool_calls")
+        if raw_calls is not None and not isinstance(raw_calls, list):
+            raise UnsupportedProtocolShape(
+                "delta.tool_calls is present but is not a list", fragment=raw_calls
+            )
 
         # Flatten a parallel_tool_calls envelope on a delta into the flat array.
         parallel = delta.pop("parallel_tool_calls", None)
@@ -379,12 +452,19 @@ def normalize_delta_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
                 fragment=parallel,
             )
         if isinstance(parallel, list):
-            merged = list(delta.get("tool_calls") or [])
-            for frag in parallel:
-                if isinstance(frag, dict):
-                    if "type" not in frag:
-                        frag["type"] = "function"
-                    merged.append(frag)
+            merged = list(raw_calls or [])
+            envelope_frags = [frag for frag in parallel if isinstance(frag, dict)]
+            # Envelope entries carry no per-call index (Delta 2); synthesize a
+            # stable one above every explicit index so the flat fragments remain
+            # keyable by the harness (and re-validate as the SDK's chunk model).
+            next_index = _next_fragment_index([*merged, *envelope_frags])
+            for frag in envelope_frags:
+                if "type" not in frag:
+                    frag["type"] = "function"
+                if frag.get("index") is None:
+                    frag["index"] = next_index
+                    next_index += 1
+                merged.append(frag)
             delta["tool_calls"] = merged
 
         calls = delta.get("tool_calls")
@@ -393,6 +473,11 @@ def normalize_delta_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(frag, dict):
                     continue
                 fn = frag.get("function")
+                if fn is not None and not isinstance(fn, dict):
+                    raise UnsupportedProtocolShape(
+                        "delta tool-call fragment has a non-object function",
+                        fragment=frag,
+                    )
                 if isinstance(fn, dict) and "arguments" in fn:
                     fn["arguments"] = _coerce_arguments_fragment(fn["arguments"])
 

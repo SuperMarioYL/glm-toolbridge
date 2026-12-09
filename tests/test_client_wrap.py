@@ -453,3 +453,99 @@ def test_async_streaming_yields_normalized_fragments(samples):
         assert json.loads(collected) == {"path": "out.txt", "body": "hi"}
 
     asyncio.run(_run())
+
+
+# --------------------------------------------------------------------------- #
+# v0.8.0 — per-chunk stream guards and envelope index synthesis               #
+# --------------------------------------------------------------------------- #
+
+def test_normalize_delta_chunk_non_object_function_raises():
+    """fix-assemble-stream-non-object-function (delta path): a fragment whose
+    `function` is not an object must raise the named error instead of being
+    silently skipped, leaving the harness an uncoerced fragment."""
+    from glm_toolbridge.normalize import normalize_delta_chunk
+
+    with pytest.raises(UnsupportedProtocolShape) as exc:
+        normalize_delta_chunk(
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": "read_file"}]}}]}
+        )
+    assert exc.value.fragment is not None
+
+
+def test_normalize_delta_chunk_non_list_choices_raises():
+    """fix-stream-envelope-non-list-silent-accept (delta path): a present
+    non-list choices envelope used to be returned unnormalized; null/absent
+    still passes through."""
+    from glm_toolbridge.normalize import normalize_delta_chunk
+
+    with pytest.raises(UnsupportedProtocolShape):
+        normalize_delta_chunk({"object": "chat.completion.chunk", "choices": "nope"})
+
+    passthrough = normalize_delta_chunk(
+        {"object": "chat.completion.chunk", "choices": None}
+    )
+    assert passthrough["choices"] is None
+
+
+def test_normalize_delta_chunk_non_list_tool_calls_raises():
+    """A present non-list delta.tool_calls (GLM's bare-call-object variance)
+    used to be skipped without a sound; the non-streaming path raises for the
+    identical shape."""
+    from glm_toolbridge.normalize import normalize_delta_chunk
+
+    with pytest.raises(UnsupportedProtocolShape):
+        normalize_delta_chunk(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": {
+                                "function": {"name": "f", "arguments": "{}"}
+                            }
+                        }
+                    }
+                ]
+            }
+        )
+
+
+def test_streamed_envelope_fragments_get_indices_for_sdk_revalidation():
+    """fix-stream-envelope-fragment-index: Delta 2's envelope entries carry no
+    index. normalize_delta_chunk used to flatten them without one, so the real
+    OpenAI SDK chunk model (which requires ChoiceDeltaToolCall.index) rejected
+    the bridged chunk and wrap(stream=True) raised UnsupportedProtocolShape."""
+    from openai.types.chat import ChatCompletionChunk
+
+    from glm_toolbridge.client import _rebuild_like, _to_dict
+    from glm_toolbridge.normalize import normalize_delta_chunk
+
+    template = ChatCompletionChunk.model_validate(
+        {
+            "id": "c1",
+            "created": 1,
+            "model": "glm-5.2",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "parallel_tool_calls": [
+                            {"function": {"name": "list_dir", "arguments": "{}"}},
+                            {"function": {"name": "grep", "arguments": "{}"}},
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+    normalized = normalize_delta_chunk(_to_dict(template))
+    calls = normalized["choices"][0]["delta"]["tool_calls"]
+    assert [call["index"] for call in calls] == [0, 1]
+
+    rebuilt = _rebuild_like(template, normalized)
+    assert [call.index for call in rebuilt.choices[0].delta.tool_calls] == [0, 1]
+    assert [call.function.name for call in rebuilt.choices[0].delta.tool_calls] == [
+        "list_dir",
+        "grep",
+    ]

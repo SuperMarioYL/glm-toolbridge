@@ -21,7 +21,7 @@ from pathlib import Path
 import glm_toolbridge
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_TARGET = "0.7.0"
+_TARGET = "0.8.0"
 
 _VERSION_HEADING_RE = re.compile(
     r"^##\s+\[([0-9]+\.[0-9]+\.[0-9]+)\]\s*-\s", re.MULTILINE

@@ -580,3 +580,107 @@ def test_streaming_assembly_detected_for_parallel_envelope_delta():
         ]
     }
     assert DeltaKind.STREAMING_ASSEMBLY in deltas_present(response)
+
+
+# --------------------------------------------------------------------------- #
+# v0.8.0 — streaming envelope guards and envelope index synthesis              #
+# --------------------------------------------------------------------------- #
+
+def test_assemble_stream_non_object_function_raises_named_error():
+    """fix-assemble-stream-non-object-function: a fragment whose `function` is
+    present but not an object used to leak a raw AttributeError from
+    fn.get("name"), escaping the ToolBridgeError hierarchy."""
+    from glm_toolbridge.errors import StreamAssemblyError
+    from glm_toolbridge.normalize import assemble_stream
+
+    chunk = {
+        "object": "chat.completion.chunk",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"tool_calls": [{"index": 0, "function": "read_file"}]},
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+    with pytest.raises(StreamAssemblyError) as exc:
+        assemble_stream([chunk])
+    assert "non-object function" in str(exc.value)
+
+    # ...and through the adapter's chunk-list entry point.
+    with pytest.raises(StreamAssemblyError):
+        normalize_response([chunk])
+
+
+def test_assemble_stream_non_list_choices_raises_named_error():
+    """fix-stream-envelope-non-list-silent-accept: a chunk whose choices is a
+    mapping that carries a tool call used to be swallowed, reassembling a
+    "clean" turn with zero choices; it must raise instead."""
+    from glm_toolbridge.errors import StreamAssemblyError
+    from glm_toolbridge.normalize import assemble_stream
+
+    chunk = {
+        "object": "chat.completion.chunk",
+        "choices": {
+            "index": 0,
+            "delta": {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ]
+            },
+            "finish_reason": "tool_calls",
+        },
+    }
+    with pytest.raises(StreamAssemblyError) as exc:
+        assemble_stream([chunk])
+    assert "choices is present but is not a list" in str(exc.value)
+    with pytest.raises(StreamAssemblyError):
+        normalize_response([chunk])
+
+
+def test_assemble_stream_non_object_choice_raises_named_error():
+    """A non-object entry in a streamed choices list used to be skipped, losing
+    whatever call it carried; the chunk itself was already validated."""
+    from glm_toolbridge.errors import StreamAssemblyError
+    from glm_toolbridge.normalize import assemble_stream
+
+    with pytest.raises(StreamAssemblyError) as exc:
+        assemble_stream([{"choices": ["garbage"]}])
+    assert "choice at index 0" in str(exc.value)
+
+
+def test_assemble_stream_indexes_envelope_fragments_without_index():
+    """fix-stream-envelope-fragment-index: Delta 2's parallel_tool_calls entries
+    carry no per-call index; assembly used to reject them with "has no index".
+    Their array position is the call identity, so they get a stable index."""
+    from glm_toolbridge.normalize import assemble_stream
+
+    chunks = [
+        {
+            "object": "chat.completion.chunk",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "parallel_tool_calls": [
+                            {"function": {"name": "list_dir", "arguments": "{\"path\":\".\"}"}},
+                            {"function": {"name": "grep", "arguments": "{}"}},
+                        ],
+                    },
+                }
+            ],
+        }
+    ]
+    assembled = assemble_stream(chunks)
+    calls = assembled["choices"][0]["message"]["tool_calls"]
+    assert [c["function"]["name"] for c in calls] == ["list_dir", "grep"]
+    # And through the adapter, the reassembled turn dispatches both calls.
+    result = normalize_response(chunks)
+    assert [c.function.name for c in result.completion.tool_calls] == ["list_dir", "grep"]
+    assert result.completion.choices[0].finish_reason == "tool_calls"

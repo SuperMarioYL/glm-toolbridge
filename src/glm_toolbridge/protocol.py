@@ -89,14 +89,23 @@ def _first_message(response: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _iter_tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
-    """Pull the raw tool-call list out of a GLM-shaped response, if any."""
+    """Pull the raw tool-call list out of a GLM-shaped response, if any.
+
+    Both documented framings are read: the flat ``tool_calls`` array and the
+    ``parallel_tool_calls`` envelope, matching ``normalize._collect_calls``,
+    which normalizes (and re-encodes the arguments of) calls from either. A
+    detector that read only the flat array would under-report a transform the
+    normalizer actually applied.
+    """
     message = _first_message(response)
     if message is None:
         return []
-    calls = message.get("tool_calls")
-    if not isinstance(calls, list):
-        return []
-    return [call for call in calls if isinstance(call, dict)]
+    raw: list[dict[str, Any]] = []
+    for key in ("tool_calls", "parallel_tool_calls"):
+        envelope = message.get(key)
+        if isinstance(envelope, list):
+            raw.extend(call for call in envelope if isinstance(call, dict))
+    return raw
 
 
 def _detect_arg_encoding(response: dict[str, Any]) -> bool:

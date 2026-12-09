@@ -129,3 +129,17 @@ def test_reasoning_interleave_detected_for_parallel_only_content():
     }
     assert get_delta(DeltaKind.REASONING_INTERLEAVE).detect(parallel_only_spilled) is True
     assert DeltaKind.REASONING_INTERLEAVE in deltas_present(parallel_only_spilled)
+
+
+def test_arg_encoding_detected_for_parallel_envelope(samples):
+    """fix-detect-arg-encoding-parallel-envelope: _collect_calls re-encodes the
+    native-object arguments of calls framed under parallel_tool_calls, so the
+    audit must read that envelope too or deltas_applied under-reports the
+    transform that actually ran (same class as the v0.5.0 reasoning fix)."""
+    from glm_toolbridge.adapter import normalize_response
+
+    resp = samples["parallel_calls"]["glm_response"]
+    assert DeltaKind.ARG_ENCODING in deltas_present(resp)
+    applied = normalize_response(resp).deltas_applied
+    assert DeltaKind.ARG_ENCODING in applied
+    assert DeltaKind.PARALLEL_CALLS in applied

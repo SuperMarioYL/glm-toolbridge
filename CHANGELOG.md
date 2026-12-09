@@ -4,6 +4,52 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-10
+
+### Fixed
+- **Raise a named error for a streamed fragment whose `function` is not an
+  object.** `assemble_stream` did `fn = frag.get("function") or {}` and then
+  `fn.get("name")`, so a fragment whose `function` was present but not an object
+  (a bare string, a flattened call) leaked a raw `AttributeError` that escaped
+  the `ToolBridgeError` hierarchy. `normalize_delta_chunk` skipped the same shape
+  silently, forwarding an uncoerced fragment. The assembly path now raises
+  `StreamAssemblyError` naming the call index and choice; the per-chunk path
+  raises `UnsupportedProtocolShape` carrying the fragment.
+- **Report `arg_encoding` for calls framed under `parallel_tool_calls`.**
+  `_iter_tool_calls` read only the flat `tool_calls` array, while
+  `_collect_calls` normalizes both documented framings and re-encodes the
+  envelope's native-object arguments. A `parallel_tool_calls`-only response
+  therefore had its arguments rewritten into JSON strings yet `deltas_applied`
+  reported only `parallel_calls` — the audit under-reported a transform the
+  library applied. The detector now merges both framings, mirroring the v0.5.0
+  reasoning-interleave fix.
+- **Reject present-but-non-list streamed envelopes instead of dropping calls.**
+  `assemble_stream` iterated a non-list `choices` as an empty sequence and
+  skipped non-object choices, so a chunk whose mapping-valued `choices` carried
+  a complete tool call reassembled into a successful completion with
+  `choices == []` — the call vanished at exit 0. `normalize_delta_chunk`
+  returned a present non-list `choices` untouched and skipped a non-list
+  `delta.tool_calls` (GLM's bare-call-object variance) without a sound. Both
+  streaming paths now raise their named error, matching `normalize()`, which
+  already rejects those shapes.
+- **Index `parallel_tool_calls` stream fragments that arrive without one.**
+  Delta 2 documents envelope entries as bare call objects with no per-call
+  `index`, but the flat OpenAI streaming shape keys fragments by `index`. The
+  per-chunk path flattened them index-less, so re-validating the bridged chunk
+  against the OpenAI SDK's `ChatCompletionChunk` (which requires
+  `ChoiceDeltaToolCall.index`) raised `UnsupportedProtocolShape`; the assembly
+  path rejected the documented framing outright with "has no index". Envelope
+  entries now receive a stable position-ordered index above every explicit one,
+  in both paths. The flat `tool_calls` path keeps its loud error for an
+  unindexed fragment.
+
+### Changed
+- Version bumped to 0.8.0 in `pyproject.toml`, `VERSION`,
+  `glm_toolbridge.__version__`, `uv.lock` (the editable project entry),
+  `web/site.json` `content_version`, and this changelog; the version-consistency
+  test now pins 0.8.0.
+- Added the `[0.8.0]` link reference.
+
 ## [0.7.0] - 2026-11-03
 
 ### Fixed
@@ -221,6 +267,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`UnsupportedProtocolShape`, `MalformedToolArguments`, `StreamAssemblyError`)
   so failures are loud, never silent.
 
+[0.8.0]: https://github.com/SuperMarioYL/glm-toolbridge/releases/tag/v0.8.0
 [0.7.0]: https://github.com/SuperMarioYL/glm-toolbridge/releases/tag/v0.7.0
 [0.6.0]: https://github.com/SuperMarioYL/glm-toolbridge/releases/tag/v0.6.0
 [0.5.0]: https://github.com/SuperMarioYL/glm-toolbridge/releases/tag/v0.5.0
